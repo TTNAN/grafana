@@ -1658,3 +1658,43 @@ func normalizeParityListPtr(l *parityListResult) *parityListResult {
 	out := normalizeParityList(*l)
 	return &out
 }
+
+func TestIntegrationRBACParityReporting(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	const group = "reporting.grafana.app"
+	for _, tc := range []struct {
+		action, scope, verb, name string
+		allowed                   bool
+	}{
+		{"reports:read", "reports:*", utils.VerbGet, "weekly", true},
+		{"reports:read", "reports:id:*", utils.VerbGet, "weekly", true},
+		{"reports:read", "reports:uid:*", utils.VerbList, "", true},
+		{"reports:read", "*", utils.VerbList, "", true},
+		{"reports:create", "", utils.VerbCreate, "", true},
+		{"reports:write", "reports:*", utils.VerbPatch, "weekly", true},
+		{"reports:delete", "reports:*", utils.VerbDelete, "weekly", true},
+		{"reports:read", "reports:id:42", utils.VerbGet, "42", false},
+		{"reports:read", "reports:uid:weekly", utils.VerbGet, "weekly", false},
+		{"reports:create", "reports:id:42", utils.VerbCreate, "", false},
+	} {
+		t.Run(tc.action+"/"+tc.scope+"/"+tc.verb, func(t *testing.T) {
+			srv := setupOpenFGAServer(t)
+			tuples, err := zanzana.RoleToTuples("report-grant", []*authzextv1.RolePermission{{Action: tc.action, Scope: tc.scope}})
+			require.NoError(t, err)
+			if !tc.allowed {
+				require.Empty(t, tuples)
+			}
+			setupOpenFGADatabase(t, srv, append(tuples, common.NewTuple(paritySubject, common.RelationAssignee, "role:report-grant")))
+			rbacService := rbac.NewTestService(parityUserUID, []accesscontrol.Permission{{Action: tc.action, Scope: tc.scope}}, nil)
+			req := parityCheckReq(group, "reports", "", tc.verb, tc.name, "")
+
+			embedded, err := rbacService.Check(newContextWithNamespace(), parityWithNamespace(req, namespace))
+			require.NoError(t, err)
+			require.Equal(t, tc.allowed, embedded.GetAllowed(), "embedded RBAC")
+			remote, err := srv.Check(newContextWithNamespace(), parityWithNamespace(req, namespace))
+			require.NoError(t, err)
+			require.Equal(t, tc.allowed, remote.GetAllowed(), "Zanzana")
+		})
+	}
+}

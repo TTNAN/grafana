@@ -341,18 +341,25 @@ func NewObjectEntry(objectType, group, resource, subresource, name string) strin
 }
 
 // lookupActionMapping finds the translation and action mapping for the given kind and action.
-// When kind is empty (unscoped permission), it searches all translations for a skipScope match.
-func lookupActionMapping(kind, action string) (resourceTranslation, actionMapping, bool) {
-	if kind != "" {
+// An unscoped action requires skipScope. A bare wildcard can match group-resource mappings.
+func lookupActionMapping(kind, action, name string) (resourceTranslation, actionMapping, bool) {
+	if kind != "" && kind != "*" {
 		translation, ok := resourceTranslations[kind]
 		if !ok {
 			return resourceTranslation{}, actionMapping{}, false
 		}
 		m, ok := translation.mapping[action]
-		return translation, m, ok
+		return translation, m, ok && (translation.typ != TypeGroupResouce || name == "*")
 	}
 	for _, translation := range resourceTranslations {
-		if m, ok := translation.mapping[action]; ok && m.skipScope {
+		m, ok := translation.mapping[action]
+		if !ok {
+			continue
+		}
+		if kind == "*" && name == "*" && translation.typ == TypeGroupResouce {
+			return translation, m, true
+		}
+		if kind == "" && m.skipScope {
 			return translation, m, true
 		}
 	}
@@ -362,7 +369,7 @@ func lookupActionMapping(kind, action string) (resourceTranslation, actionMappin
 // TranslateToResourceTuples keeps action sets compact, adding only creation
 // grants that cannot be inferred from a generic Edit/Admin relation.
 func TranslateToResourceTuples(subject, action, kind, name string) ([]*openfgav1.TupleKey, bool) {
-	translation, m, ok := lookupActionMapping(kind, action)
+	translation, m, ok := lookupActionMapping(kind, action, name)
 	if !ok {
 		return nil, false
 	}
@@ -404,7 +411,7 @@ func DashboardAnnotationRelations(actionSet string, onFolder bool) []string {
 // TranslateToResourceTuple translates only the base action. Permission writers
 // must use TranslateToResourceTuples to include action-set creation grants.
 func TranslateToResourceTuple(subject string, action, kind, name string) (*openfgav1.TupleKey, bool) {
-	translation, m, ok := lookupActionMapping(kind, action)
+	translation, m, ok := lookupActionMapping(kind, action, name)
 	if !ok {
 		return nil, false
 	}
